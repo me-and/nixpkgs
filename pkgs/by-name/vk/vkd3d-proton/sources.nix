@@ -24,12 +24,12 @@
           # - Remove `.git` afterwards.
           #
           deepClone = true;
-          postFetch = ''
+          leaveDotGit = false;
+          postCheckout = ''
             cd $out
             mkdir -p .nixpkgs-auxfiles/
             git describe --always --exclude='*' --abbrev=15 --dirty=0 > .nixpkgs-auxfiles/vkd3d_build
             git describe --always --tags --dirty=+ > .nixpkgs-auxfiles/vkd3d_version
-            find $out -name .git -print0 | xargs -0 rm -fr
           '';
           hash = "sha256-PFJU5x/Zd5+AytNag69aqessmZTSvDdTZ62z74w5xlU=";
         };

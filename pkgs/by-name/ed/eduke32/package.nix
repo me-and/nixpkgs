@@ -36,11 +36,10 @@ stdenv.mkDerivation (finalAttrs: {
     rev = "0baaeaab4d4169e6842a45002298b4458aff49a0";
     hash = "sha256-oy/kGIXkVw6II/RMy+P79dw75iAevCggaTojgqQp36o=";
     deepClone = true;
-    leaveDotGit = true;
-    postFetch = ''
+    leaveDotGit = false;
+    postCheckout = ''
       cd $out
       git rev-list --count HEAD > VC_REV
-      rm -rf .git
     '';
   };
 

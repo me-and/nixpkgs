@@ -39,11 +39,11 @@ rustPlatform.buildRustPackage (finalAttrs: {
     tag = "v${finalAttrs.version}";
     hash = "sha256-cWaFuB2PQTTAee36bLjl/BBkPhh/y7kYEMu8zfjWDeA=";
     fetchSubmodules = true;
-    fetchTags = true; # required for `git describe`. implies `leaveDotGit`
-    postFetch = ''
+    fetchTags = true; # required for `git describe`
+    leaveDotGit = false;
+    postCheckout = ''
       pushd $out
       git describe --tags --match=v* --long > describe.txt
-      rm -rf .git
       popd
     '';
   };

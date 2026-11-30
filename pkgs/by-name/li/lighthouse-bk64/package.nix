@@ -98,12 +98,12 @@ stdenv.mkDerivation (finalAttrs: {
     hash = "sha256-UtAXNNQnV1V3GtV3q9hRLYd0NABERA/7lZNEwPeu31s=";
     fetchSubmodules = true;
     deepClone = true;
-    postFetch = ''
+    leaveDotGit = false;
+    postCheckout = ''
       cd $out
       git branch --show-current > GIT_BRANCH
       git rev-parse --short=7 HEAD > GIT_COMMIT_HASH
       (git describe --tags --abbrev=0 --exact-match HEAD 2>/dev/null || echo "") > GIT_COMMIT_TAG
-      find "$out" -name .git -exec rm -rf -- {} +
     '';
   };
 

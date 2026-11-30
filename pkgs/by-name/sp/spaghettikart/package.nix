@@ -113,11 +113,11 @@ stdenv.mkDerivation (finalAttrs: {
     hash = "sha256-XEsOtt2Xg/HyYw07YGXTIBOCtIDbh3hmaBEQpbFVFYc=";
     fetchSubmodules = true;
     deepClone = true;
-    postFetch = ''
+    leaveDotGit = false;
+    postCheckout = ''
       cd $out
       (git describe --tags HEAD 2>/dev/null || echo "") > PROJECT_VERSION
       git log --pretty=format:%h -1 > PROJECT_VERSION_PATCH
-      rm -rf .git
     '';
   };
 

@@ -44,6 +44,7 @@ python3Packages.buildPythonApplication (finalAttrs: {
         # the build phase, so instead we generate patches for each version
         # upgrade before .git is removed and apply them incrementally
         fetchTags = true;
+        leaveDotGit = false;
         postCheckout = ''
           cd $out
 
@@ -70,8 +71,6 @@ python3Packages.buildPythonApplication (finalAttrs: {
             prev_tag=$tag
           done < SOURCE_TAGS
           unset prev_tag
-
-          rm -rf .git
         '';
       };
     };
