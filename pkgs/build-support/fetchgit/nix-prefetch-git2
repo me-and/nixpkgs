@@ -1,0 +1,388 @@
+#!/usr/bin/env bash
+
+# Note original `set -u` behaviour for backwards compatibility.
+if [[ "$-" = *u* ]]; then
+    had_set_u=Yes
+else
+    had_set_u=
+fi
+
+set -euo pipefail
+
+# Standard exit codes.
+declare -ir EX_USAGE=64
+declare -ir EX_UNAVAILABLE=69
+
+# Duplicate stdout, so we can use it for this script's JSON output, but send
+# everything else to stderr to avoid polluting the JSON.
+exec {real_stdout}>&1 >&2
+
+# usage
+#
+# Print script usage/help instructions.
+usage () {
+    cat <<'EOF'
+TODO
+EOF
+}
+
+# error <code> <message> [<arg>...]
+#
+# Print the error message on stderr, with args parsed using printf, print usage
+# instructions if the error is EX_USAGE, then exit.
+#
+# All output is going to stderr, so there's no need for explicit redirects
+# here.
+error () {
+    local exit_code="$1"
+    local message="$2"
+    shift 2
+
+    local processed_message
+    if (( $# > 0 )); then
+        printf -v processed_message "$message" "$@"
+    else
+        processed_message="$message"
+    fi
+
+    printf 'nix-prefetch-git: %s\n' "$processed_message"
+    if (( exit_code == EX_USAGE )); then
+        printf '\n'
+        usage
+    fi
+
+    exit "$exit_code"
+}
+
+# git_config_env <name> <value>
+#
+# Update the environment to pass configuration to Git without needing to rely
+# on config files or command-line arguments.
+git_config_env () {
+    local name="$1"
+    local value="$2"
+    local current_count="${GIT_CONFIG_COUNT:-0}"
+
+    # Count is the number of values, while the index is zero-based.
+    export GIT_CONFIG_COUNT=$((current_count + 1))
+    export "GIT_CONFIG_KEY_${current_count}=$name"
+    export "GIT_CONFIG_VALUE_${current_count}=$value"
+}
+
+# git_config_proxy_pairs [<url> <proxy>...]
+git_config_proxy_pairs () {
+    local url
+    local proxy
+
+    while (( $# > 0 )); do
+        url="$1"
+        proxy="$2"
+
+        git_config_env "http.${url}.proxy" "$proxy"
+
+        shift 2
+    done
+}
+
+# url_to_name <url> <ref> [<name>]
+#
+# Compute a name based on the URL and reference given, and store it in the
+# given variable (default `NAME`).
+#
+# This must stay in sync with Nix's fetchgit implementation of `urlToName` to
+# reuse the same store paths.
+url_to_name () {
+    local url="$1"
+    local ref="$2"
+    local -n name="${3:-NAME}"
+
+    local base
+
+    base="${url##*/}"
+    base="${base%.git}"
+    base="${base#*:}"
+    base="${base%%:*}"
+
+    if [[ "$root_dir" ]]; then
+        # Sanitize by removing leading dots and replacing all invalid character
+        # sequences with dashes.  See `sanitizeDerivationName` in
+        # `lib/strings.nix` for reference.
+        #
+        # TODO Surely this can be neater.
+        local sanitized_root
+        sanitized_root="$(sed -E 's/^\.+//;s/[^[:alnum:]+._?=-]+/-/g' <<< $rootDir)"
+        printf -v name '%s-%s' "$base" "$sanitized_root"
+    elif [[ "$ref" = +([a-z0-9]) ]]; then
+        printf -v name '%s-%s' "$base" "${ref:0:7}"
+    else
+        printf -v name '%s' "$base"
+    fi
+}
+
+# TODO doc
+git_clone_to_tmp () {
+    local url="$1"
+    local rev="$2"
+
+    local tmpdir
+
+    tmpdir="$(mktemp -d --tmpdir git-checkout-tmp-XXXXXXXX)"
+
+    # Nix v2.20+ rejects adding symlinked paths to the store, so use realpath
+    # to resolve to a physical path.
+    #
+    # https://github.com/NixOS/nix/issues/11941
+    tmpdir="$(realpath "$tmpdir")"
+
+    git_clone "$dir" "$url" "$rev"
+}
+
+# TODO doc
+git_clone () {
+    local dir="$1"
+    local url="$2"
+    local ref="$3"
+
+    local extra_clone_opts=()
+    [[ -z "$deep_clone" ]] && extra_clone_opts+=(--depth=1)
+    if [[ "$fetch_tags" ]]; then
+        extra_clone_opts+=(--tags)
+    else
+        extra_clone_opts+=(--no-tags)
+    fi
+
+    git clone --revision="$ref" "${extra_clone_opts[@]}" "$url" "$dir"
+
+    error "$EX_UNAVAILABLE" 'not implemented yet' # see clone_user_rev
+}
+
+# Set defaults for environment variables we might inherit.  This covers
+# configuration that's only handled through environment variables; anything
+# that can also be set by an argument is handled below.
+http_proxy="${http_proxy:-}"
+# Accept NIX_GIT_SSL_CAINFO for backwards-compatibility.  NIX_SSL_CERT_FILE is
+# preferred as of 54cb833a8e03 (Merge pull request #303307 from
+# timbertson/https_proxy, 2024-08-23).
+#
+# TODO Doc this as a change of behaviour: we now *prefer* the preferred option
+# and only fall back to NIX_GIT_SSL_CAINFO if it's unset or empty.
+GIT_SSL_CAINFO="${NIX_SSL_CERT_FILE:-"${NIX_GIT_SSL_CAINFO:-}"}"
+
+# Argument defaults, including those inherited from the environment.
+add_path=YesPlease
+branch_name="${NIX_PREFETCH_GIT_BRANCH_NAME:-}"
+builder=
+cone_mode=YesPlease
+deep_clone="${NIX_PREFETCH_GIT_DEEP_CLONE:-}"
+expected_hash=
+fetch_lfs=
+fetch_submodules=
+fetch_tags=
+hash_type="${NIX_HASH_ALGO:-sha256}"
+leave_dot_git="${NIX_PREFETCH_GIT_LEAVE_DOT_GIT:-}"
+out="${out:-}"
+quiet=
+rev=
+root_dir=
+sparse_checkout=
+store_path_name=
+url=
+
+# Process options and split out positional arguments for later handling.
+# Use extglob for easier parsing.
+if shopt -q extglob; then
+    had_extglob=Yes
+else
+    had_extglob=
+fi
+shopt -s extglob
+
+positional_args=()
+while (( $# > 0 )); do
+    case "$1" in
+        # Options that take arguments
+        --branch-name)
+            branch_name="$2"
+            shift 2
+            ;;
+        --hash)
+            hash_type="$2"
+            shift 2
+            ;;
+        --name)
+            store_path_name="$2"
+            shift 2
+            ;;
+        --out)
+            out="$2"
+            shift 2
+            ;;
+        --url)
+            url="$2"
+            shift 2
+            ;;
+        --rev)
+            rev="$2"
+            shift 2
+            ;;
+        --root-dir)
+            root_dir="$2"
+            shift 2
+            ;;
+        --sparse-checkout)
+            sparse_checkout="$2"
+            shift 2
+            ;;
+
+        # Handle long options with `=` separating the option from the argument
+        # by splitting at the first `=` and looping around to process as above.
+        --@(branch-name|hash|name|out|url|rev|root-dir|sparse-checkout)=)
+            set -- "${1%%=*}" "${1#*=}" "${@:2}"
+            ;;
+
+        # Options that don't take arguments.
+        --deepClone|--deep-clone)
+            deep_clone=YesPlease
+            shift
+            ;;
+        --no-deepClone|--no-deep-clone)
+            deep_clone=
+            shift
+            ;;
+        --non-code-mode)
+            cone_mode=
+            shift
+            ;;
+        --quiet)
+            quiet=YesPlease
+            shift
+            ;;
+        --leave-dotGit|--leave-dot-git)
+            leave_dot_git=YesPlease
+            shift
+            ;;
+        --fetch-lfs)
+            fetch_lfs=YesPlease
+            shift
+            ;;
+        --fetch-submodules)
+            fetch_submodules=YesPlease
+            shift
+            ;;
+        --fetch-tags)
+            fetch_tags=YesPlease
+            shift
+            ;;
+        --builder)
+            builder=YesPlease
+            shift
+            ;;
+        --no-add-path)
+            add_path=
+            shift
+            ;;
+        -h|--help)
+            # This goes to the real stdout, since a user passing this won't be
+            # expecting the structured JSON output.
+            usage >&"$real_stdout"
+            exit 0
+            ;;
+
+        # A bare -- indicates the end of options; everything else is a
+        # positional argument.
+        --)
+            shift
+            positional_args+=("$@")
+            break
+            ;;
+
+        # Anything else starting with a `-` is presumably an incorrect
+        # argument.
+        -*)
+            error "$EX_USAGE" 'unexpected argument: %q' "$1"
+            ;;
+
+        # Treat anything else as a positional argument.
+        *)
+            positional_args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+# Now process the positional arguments.
+set -- "${positional_args[@]}"
+while (( $# > 0 )); do
+    if [[ -z "$url" ]]; then
+        url="$1"
+    elif [[ -z "$rev" ]]; then
+        rev="$1"
+    elif [[ -z "$expected_hash" ]]; then
+        expected_hash="$1"
+    else
+        error "$EX_USAGE" 'unexpected argument: %q' "$1"
+    fi
+    shift
+done
+
+# Compute the store path name if we haven't been given one.
+if [[ -z "$store_path_name" ]]; then
+    url_to_name "$url" "$rev" store_path_name
+fi
+
+# Validate arguments.
+error_message=
+if [[ "$builder" ]]; then
+    if [[ -z "$out" || -z "$url" || -z "$rev" ]]; then
+        error "$EX_USAGE" '--builder requires out, url and rev to be specified'
+    fi
+fi
+
+[[ "$sparse_checkout" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$sparse_checkout" && -z "$cone_mode" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$builder" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ -z "$add_path" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$branch_name" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$fetch_submodules" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$quiet" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+[[ "$root_dir" ]] && error "$EX_UNAVAILABLE" 'not implemented yet'
+
+# Disable maintenance and auto-gc: they're not useful for a short-lived clone,
+# and their background/detached processes race the later `.git` removal,
+# producing non-deterministic output (and outright failures with nested
+# submodules, where the legacy gc.auto path still fires).
+# https://github.com/NixOS/nixpkgs/issues/524215
+git_config_env maintenance.auto false
+git_config_env gc.auto 0
+git_config_env gc.autoDetach false
+
+# Set up required features and configuration.
+[[ "$fetch_lfs" ]] && git lfs install
+[[ "$http_proxy" ]] && git_config_env http.proxy "$http_proxy"
+
+# Slightly convoluted processing to break on any whitespace in
+# FETCHGIT_HTTP_PROXIES.
+proxy_pairs=()
+while read -r -a line; do
+    proxy_pairs+=("${line[@]}")
+done <<<"${FETCHGIT_HTTP_PROXIES:-}"
+git_config_proxy_pairs "${proxy_pairs[@]}"
+
+# If the hash was given, check if there's already a matching file in the
+# store.
+if [[ "$expected_hash" ]]; then
+    final_path="$(nix-store --print-fixed-path --recursive "$hash_type" "$expected_hash" "$store_path_name")"
+    if ! nix-store --check-validity "$final_path" 2>/dev/null; then
+        final_path=
+    fi
+fi
+
+if [[ -z "$final_path" ]]; then
+    # Either no hash was given, or nothing in the store matches.  Download
+    # the target and add it to the store.
+    error "$EX_UNAVAILABLE" 'not implemented yet'
+fi
+
+error "$EX_UNAVAILABLE" 'not implemented yet'
+
+# vim: ft=bash et ts=4
