@@ -8,9 +8,15 @@
   cacert,
   nix,
   closureInfo,
+  callPackage,
   ...
 }:
 {
+  arguments = callPackage ./tests/arguments.nix { inherit fetchgit; };
+  local = callPackage ./tests/local.nix { inherit fetchgit; };
+  environment = callPackage ./tests/environment.nix { inherit fetchgit; };
+  prefetch = callPackage ./tests/prefetch.nix { inherit fetchgit; };
+
   simple = testers.invalidateFetcherByDrvHash fetchgit {
     name = "simple-nix-source";
     url = "https://github.com/NixOS/nix";
