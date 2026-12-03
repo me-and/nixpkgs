@@ -43,7 +43,9 @@ let
       in
       if builtins.isFunction overlay then [ overlay ] else overlay;
 in
-if pathOverlays != "" && builtins.pathExists pathOverlays then
+if builtins.pathExists ../../overlay.nix then
+  [ (import ../../overlay.nix) ]
+else if pathOverlays != "" && builtins.pathExists pathOverlays then
   overlays pathOverlays
 else if builtins.pathExists homeOverlaysFile && builtins.pathExists homeOverlaysDir then
   throw ''
