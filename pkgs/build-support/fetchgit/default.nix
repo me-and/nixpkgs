@@ -5,6 +5,9 @@
   git,
   git-lfs,
   cacert,
+  # Start with something that'll mean we don't hit the cache, so things that
+  # built successfully on Hydra but don't for me can get caught.
+  ext ? "base-",
 }:
 
 let
@@ -143,7 +146,7 @@ lib.makeOverridable (
         // {
           __structuredAttrs = true;
 
-          inherit name;
+          name = "${ext}${name}";
 
           builder = ./builder.sh;
           fetcher = ./nix-prefetch-git;
